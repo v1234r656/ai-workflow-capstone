@@ -13,16 +13,22 @@ COLUMNS = ["country", "customer_id", "invoice", "price", "stream_id",
 
 
 def fetch_data(data_dir):
-    """read all the json files in data_dir into one clean DataFrame"""
-    if not os.path.isdir(data_dir):
-        raise Exception("data dir not found: " + data_dir)
-    files = sorted(f for f in os.listdir(data_dir) if f.endswith(".json"))
+    """
+    read all the json files in data_dir into one clean DataFrame
+    data_dir can also be a list of folders, e.g. ["cs-train", "cs-production"]
+    """
+    dirs = [data_dir] if isinstance(data_dir, str) else data_dir
+    files = []
+    for d in dirs:
+        if not os.path.isdir(d):
+            raise Exception("data dir not found: " + d)
+        files += [os.path.join(d, f) for f in os.listdir(d) if f.endswith(".json")]
     if not files:
-        raise Exception("no json files in " + data_dir)
+        raise Exception("no json files in " + str(data_dir))
 
     months = []
-    for f in files:
-        df = pd.read_json(os.path.join(data_dir, f)).rename(columns=RENAME)
+    for f in sorted(files):
+        df = pd.read_json(f).rename(columns=RENAME)
         if sorted(df.columns) != sorted(COLUMNS):
             raise Exception("unexpected columns in " + f)
         months.append(df)
@@ -35,8 +41,7 @@ def fetch_data(data_dir):
 
 def convert_to_ts(df, country=None):
     """one row per day with revenue, invoices and views (days without sales = 0)"""
-    days = pd.date_range(df["invoice_date"].min().replace(day=1),
-                         df["invoice_date"].max() + pd.offsets.MonthEnd(0))
+    days = pd.date_range(df["invoice_date"].min().replace(day=1), df["invoice_date"].max())
     if country:
         df = df[df["country"] == country]
     ts = df.groupby("invoice_date").agg(revenue=("price", "sum"),
@@ -49,7 +54,8 @@ def convert_to_ts(df, country=None):
 
 def fetch_ts(data_dir, clean=False):
     """daily series for all countries ('all') + the top 10 countries, cached as csv"""
-    cache = os.path.join(data_dir, "ts-data")
+    dirs = [data_dir] if isinstance(data_dir, str) else data_dir
+    cache = os.path.join("ts-data", "_".join(os.path.basename(os.path.normpath(d)) for d in dirs))
     if os.path.exists(cache) and os.listdir(cache) and not clean:
         return {f[3:-4]: pd.read_csv(os.path.join(cache, f)) for f in os.listdir(cache)}
 
