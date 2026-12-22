@@ -1,0 +1,70 @@
+#!/usr/bin/env python
+"""
+cslib - data ingestion for the AAVAIL revenue case study
+"""
+
+import os
+import pandas as pd
+
+# the monthly json files don't always use the same column names
+RENAME = {"total_price": "price", "StreamID": "stream_id", "TimesViewed": "times_viewed"}
+COLUMNS = ["country", "customer_id", "invoice", "price", "stream_id",
+           "times_viewed", "year", "month", "day"]
+
+
+def fetch_data(data_dir):
+    """read all the json files in data_dir into one clean DataFrame"""
+    if not os.path.isdir(data_dir):
+        raise Exception("data dir not found: " + data_dir)
+    files = sorted(f for f in os.listdir(data_dir) if f.endswith(".json"))
+    if not files:
+        raise Exception("no json files in " + data_dir)
+
+    months = []
+    for f in files:
+        df = pd.read_json(os.path.join(data_dir, f)).rename(columns=RENAME)
+        if sorted(df.columns) != sorted(COLUMNS):
+            raise Exception("unexpected columns in " + f)
+        months.append(df)
+
+    df = pd.concat(months, ignore_index=True)
+    df["invoice"] = df["invoice"].astype(str).str.replace(r"\D", "", regex=True)  # 'C489449' -> '489449'
+    df["invoice_date"] = pd.to_datetime(df[["year", "month", "day"]])
+    return df.sort_values("invoice_date").reset_index(drop=True)
+
+
+def convert_to_ts(df, country=None):
+    """one row per day with revenue, invoices and views (days without sales = 0)"""
+    days = pd.date_range(df["invoice_date"].min().replace(day=1),
+                         df["invoice_date"].max() + pd.offsets.MonthEnd(0))
+    if country:
+        df = df[df["country"] == country]
+    ts = df.groupby("invoice_date").agg(revenue=("price", "sum"),
+                                       unique_invoices=("invoice", "nunique"),
+                                       total_views=("times_viewed", "sum"))
+    ts = ts.reindex(days, fill_value=0)
+    ts.index.name = "date"
+    return ts.reset_index()
+
+
+def fetch_ts(data_dir, clean=False):
+    """daily series for all countries ('all') + the top 10 countries, cached as csv"""
+    cache = os.path.join(data_dir, "ts-data")
+    if os.path.exists(cache) and os.listdir(cache) and not clean:
+        return {f[3:-4]: pd.read_csv(os.path.join(cache, f)) for f in os.listdir(cache)}
+
+    df = fetch_data(data_dir)
+    top10 = df.groupby("country")["price"].sum().nlargest(10).index
+    ts = {"all": convert_to_ts(df)}
+    for country in top10:
+        ts[country.lower().replace(" ", "_")] = convert_to_ts(df, country)
+
+    os.makedirs(cache, exist_ok=True)
+    for name, data in ts.items():
+        data.to_csv(os.path.join(cache, "ts-" + name + ".csv"), index=False)
+    return ts
+
+
+if __name__ == "__main__":
+    for name, data in fetch_ts("cs-train", clean=True).items():
+        print(name, data.shape)
