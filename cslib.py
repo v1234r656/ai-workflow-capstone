@@ -65,6 +65,39 @@ def fetch_ts(data_dir, clean=False):
     return ts
 
 
+def engineer_features(df, training=True):
+    """
+    turn a daily series (from fetch_ts) into features X and target y
+
+    target: revenue of the next 30 days (that day included)
+    features: revenue of the previous 7/14/30/70 days, revenue of the same
+    30 days one year earlier, average invoices and views of the last 30 days
+    training=True drops the last 30 days, where the target is not complete
+    """
+    df = df.copy()
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.set_index("date")
+    revenue = df["revenue"]
+    next_30 = revenue.rolling(30).sum().shift(-29)
+
+    X = pd.DataFrame(index=df.index)
+    X["previous_7"] = revenue.rolling(7, min_periods=1).sum().shift(1)
+    X["previous_14"] = revenue.rolling(14, min_periods=1).sum().shift(1)
+    X["previous_30"] = revenue.rolling(30, min_periods=1).sum().shift(1)
+    X["previous_70"] = revenue.rolling(70, min_periods=1).sum().shift(1)
+    X["previous_year"] = next_30.shift(365)
+    X["recent_invoices"] = df["unique_invoices"].rolling(30, min_periods=1).mean().shift(1)
+    X["recent_views"] = df["total_views"].rolling(30, min_periods=1).mean().shift(1)
+    X = X.fillna(0)
+
+    keep = X["previous_70"] > 0   # skip the first days, before any sale
+    X, y = X[keep], next_30[keep]
+    if training:
+        X, y = X.iloc[:-30], y.iloc[:-30]
+
+    dates = X.index.values.astype("datetime64[D]")
+    return X.reset_index(drop=True), y.values, dates
+
 if __name__ == "__main__":
     for name, data in fetch_ts("cs-train", clean=True).items():
         print(name, data.shape)
